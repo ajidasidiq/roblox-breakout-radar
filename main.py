@@ -174,6 +174,21 @@ def _features(g, med_ratio, strong):
     ], noise, npts
 
 
+def _projected_30d(daily):
+    """Visits the next 30 days would bring if the robust log-linear
+    trend held: sum of level * exp(slope * t) for t = 1..30, with the
+    slope clamped to the range the model trusts.  A game whose trend
+    cannot plausibly carry it to 100,000 visits is not a breakout
+    pick, however high its level looks today.  Returns None when the
+    game has too little history for a trend at all: a one-day launch
+    is judged on its level and favorites, not on a trend it has none of."""
+    s, level, npts, noise = _robust_trend(daily)
+    if s is None or level is None or level <= 0.0:
+        return None
+    s = _clamp(s, -0.05, 0.40)
+    return sum(level * math.exp(s * t) for t in range(1, 31))
+
+
 def _probability(feats):
     z = sum(w * x for w, x in zip(WEIGHTS, feats))
     z = _clamp(z, -30.0, 30.0)
@@ -202,17 +217,21 @@ def rank_snapshot(snapshot):
     for g in eligible:
         feats, noise, npts = _features(g, med_ratio, strong)
         p = _probability(feats)
-        scored.append((g["id"], p, noise, npts))
+        need = TARGET_VISITS - g.get("visits", 0)
+        proj = _projected_30d(g.get("daily_visits") or [])
+        scored.append((g["id"], p, noise, npts, proj, need))
     # Highest probability first; id breaks ties deterministically.
     scored.sort(key=lambda t: (-t[1], t[0]))
 
     picks = []
     n_new = 0
     n_mat = 0
-    for gid, p, noise, npts in scored:
+    for gid, p, noise, npts, proj, need in scored:
         if p < threshold:
             break
         if noise > NOISE_GATE:
+            continue
+        if proj is not None and proj < 0.75 * need:
             continue
         if npts < 5:
             if n_new >= q_new:
